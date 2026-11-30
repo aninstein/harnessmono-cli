@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { parse } from 'smol-toml';
 import { git } from './git.js';
@@ -84,7 +84,35 @@ export function check(root: string, revision?: string): CheckResult {
       else {
         const registered = git(root, ['config', ...(revision ? ['--blob', `${revision}:.gitmodules`] : ['--file', '.gitmodules']), '--get-regexp', '^submodule\\..*\\.path$'], true);
         if (!registered.split('\n').some(l => l.slice(l.indexOf(' ') + 1) === mount)) add('INVALID_HARNESS_REFERENCE', file, 'Path is missing from .gitmodules');
-        for (const name of ['harness-mono.toml', 'AGENTS.md', 'Index.md']) if (!existsSync(path.join(root, mount, name))) add('SUBMODULE_NOT_READY', mount, `Missing ${name}; initialize the pinned submodule`);
+        const kind = role.harness_kind ?? 'standard';
+        let entries: string[] = [];
+        if (kind === 'standard') {
+          entries = ['harness-mono.toml', 'AGENTS.md', 'Index.md'];
+        } else if (kind === 'custom') {
+          if (typeof role.name !== 'string' || !role.name.trim() ||
+              typeof role.description !== 'string' || !role.description.trim() ||
+              !Array.isArray(role.emails) || !role.emails.length ||
+              role.emails.some((email: unknown) => typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.endsWith('@example.com'))) {
+            add('INCOMPLETE_ROLE', file, 'Custom business-line roles require a name, scope and owner emails');
+          }
+          if (typeof role.entry !== 'string' || !role.entry.endsWith('.md') ||
+              role.entry.split('/').some((part: string) => !part || part === '.' || part === '..' || /[\\:*?"<>|]/.test(part))) {
+            add('INVALID_HARNESS_REFERENCE', file, 'Custom entry must be a relative Markdown path within the submodule');
+          } else {
+            entries = [role.entry];
+          }
+        } else {
+          add('INVALID_HARNESS_REFERENCE', file, 'Unknown business-line kind');
+        }
+        const mountRoot = path.join(root, mount);
+        for (const name of entries) {
+          const entry = path.join(mountRoot, name);
+          if (!existsSync(entry) || !statSync(entry).isFile() ||
+              !realpathSync(entry).startsWith(realpathSync(mountRoot) + path.sep) ||
+              !realpathSync(mountRoot).startsWith(realpathSync(root) + path.sep)) {
+            add('SUBMODULE_NOT_READY', mount, `Missing or invalid ${name}; initialize the pinned submodule`);
+          }
+        }
       }
     } else {
       if (!['basic-capability', 'virtual-team', 'business-expert'].includes(role.category)) add('INVALID_ROLE_CATEGORY', file, 'Unknown role category');
